@@ -15,6 +15,8 @@
 typedef struct {
 	const char *name;
 	u32 bg, panel, head, line, line2, txt, txt2, mute, dim, acc, ink, card, btn, track, tile2, edge;
+	/* optional diagonal background: glow colours bottom-left and top-right (0 = plain bg) */
+	u32 glow0, glow1;
 } Theme;
 static const Theme THEMES[] = {
 	{ "Nacht",    0x0b1016, 0x121b25, 0x0f161e, 0x1c2733, 0x22303e, 0xe6edf3, 0xb6c2cf, 0x8fa3b8, 0x6f8193,
@@ -27,6 +29,10 @@ static const Theme THEMES[] = {
 	              0xc792ff, 0x14061f, 0x1d1727, 0x271f33, 0x382c48, 0x4a3c5e, 0x3e3150 },
 	{ "OLED",     0x000000, 0x0b0b0d, 0x050506, 0x18181c, 0x202025, 0xededf0, 0xbdbdc4, 0x95959f, 0x74747d,
 	              0x3d9bff, 0x06121f, 0x111114, 0x1a1a1f, 0x28282e, 0x36363e, 0x2c2c33 },
+	/* near-black base, blue rising from the bottom left, magenta from the top right */
+	{ "Neon",     0x0a0a0a, 0x141417, 0x0d0d10, 0x1f1f25, 0x27272e, 0xeeeef3, 0xc0c1ca, 0x9597a5, 0x73747f,
+	              0x1e90d8, 0x03111b, 0x17171b, 0x202026, 0x2b2b33, 0x3a3a44, 0x2e2e36,
+	              0x1e90d8, 0xff2e88 },
 };
 #define NTHEMES ((int)(sizeof THEMES / sizeof THEMES[0]))
 static int theme_idx;
@@ -1056,9 +1062,52 @@ static const unsigned GBTN[] = { B_X, B_O, B_TRI, B_SQ, B_L, B_R, B_START, B_SEL
 
 typedef struct { int g; const char *t; } Hint;
 
+/* screen background: plain C_BG, or the theme's diagonal glow gradient, computed once
+   per scheme into a full-screen buffer (with a little dither against banding) and copied */
+static u32 *bgbuf;
+static int bgbuf_th = -1;
+#define HAS_GLOW (TH.glow0 || TH.glow1)
+#define BAR_A    (HAS_GLOW ? 170 : 255)   /* header/footer let the gradient show through */
+static void bg_build(void)
+{
+	if (!bgbuf) bgbuf = malloc(SCR_W * SCR_H * 4);
+	if (!bgbuf) return;
+	const float s0 = 0.36f, s1 = 0.28f;   /* glow strength at the corners */
+	float br = (C_BG >> 16) & 255, bgc = (C_BG >> 8) & 255, bb = C_BG & 255;
+	float r0 = ((TH.glow0 >> 16) & 255) - br, g0 = ((TH.glow0 >> 8) & 255) - bgc, b0 = (TH.glow0 & 255) - bb;
+	float r1 = ((TH.glow1 >> 16) & 255) - br, g1 = ((TH.glow1 >> 8) & 255) - bgc, b1 = (TH.glow1 & 255) - bb;
+	unsigned seed = 0x9e3779b9u;
+	for (int y = 0; y < SCR_H; y++) {
+		u32 *row = bgbuf + y * SCR_W;
+		for (int x = 0; x < SCR_W; x++) {
+			/* t: 0 at the bottom-left corner, 1 at the top-right one */
+			float t = ((float)x / (SCR_W - 1) + (float)(SCR_H - 1 - y) / (SCR_H - 1)) * 0.5f;
+			float a = powf(1 - t, 2.5f) * s0, b = powf(t, 2.5f) * s1;   /* middle stays dark */
+			seed = seed * 1664525u + 1013904223u;
+			float d = (float)(seed >> 24) / 255.0f - 0.5f;
+			int r = (int)(br + r0 * a + r1 * b + d + 0.5f);
+			int g = (int)(bgc + g0 * a + g1 * b + d + 0.5f);
+			int bl = (int)(bb + b0 * a + b1 * b + d + 0.5f);
+			r = r < 0 ? 0 : r > 255 ? 255 : r; g = g < 0 ? 0 : g > 255 ? 255 : g; bl = bl < 0 ? 0 : bl > 255 ? 255 : bl;
+			row[x] = rgb((u32)r << 16 | (u32)g << 8 | (u32)bl);
+		}
+	}
+	bgbuf_th = theme_idx;
+}
+/* fill rows y..y+h with the background */
+static void bg_rows(int y, int h)
+{
+	if (HAS_GLOW && bgbuf_th != theme_idx) bg_build();
+	if (HAS_GLOW && bgbuf && bgbuf_th == theme_idx)
+		memcpy(gfx_buffer() + y * SCR_W, bgbuf + y * SCR_W, (size_t)SCR_W * h * 4);
+	else
+		gfx_rect(0, y, SCR_W, h, rgb(C_BG), 255);
+}
+static void bg_clear(void) { bg_rows(0, SCR_H); }
+
 static void footer(const char *info, const Hint *h, int n)
 {
-	gfx_rect(0, SCR_H - 36, SCR_W, 36, rgb(C_HEAD), 255);
+	gfx_rect(0, SCR_H - 36, SCR_W, 36, rgb(C_HEAD), BAR_A);
 	gfx_rect(0, SCR_H - 36, SCR_W, 1, rgb(C_LINE), 255);
 	int total = 0;
 	for (int i = 0; i < n; i++) total += glyph_w(h[i].g) + 6 + text_w(FONT_REG, FS(12), h[i].t) + (i ? 18 : 0);
@@ -1117,7 +1166,7 @@ static void wifi_icon(int x, int y, int bars)   /* 20x15 box, x/y = top left */
 
 static void header(const char *title)
 {
-	gfx_rect(0, 0, SCR_W, 40, rgb(C_HEAD), 255);
+	gfx_rect(0, 0, SCR_W, 40, rgb(C_HEAD), BAR_A);
 	gfx_rect(0, 39, SCR_W, 1, rgb(C_LINE), 255);
 	text(FONT_BOLD, FS(15), 20, 11, title, rgb(C_TXT), 255);
 	Clock c; plat_clock(&c);
@@ -1218,7 +1267,7 @@ static int wordmark(int x, int y, int size, u32 c)
 /* ---------- screens ---------- */
 static void draw_boot(void)
 {
-	gfx_clear(rgb(C_BG));
+	bg_clear();
 	int ls = 96, ww = wordmark_w(44);
 	int total = ls + 22 + ww;
 	int x = (SCR_W - total) / 2, y = SCR_H / 2 - ls / 2 - 24;
@@ -1320,11 +1369,11 @@ static void draw_home(void)
 		top_key(key);
 		if (top_ok && !memcmp(key, top_keyv, sizeof key)) {
 			memcpy(gfx_buffer(), topbuf, SCR_W * HOME_TOP * 4);
-			gfx_rect(0, HOME_TOP, SCR_W, SCR_H - HOME_TOP, rgb(C_BG), 255);
+			bg_rows(HOME_TOP, SCR_H - HOME_TOP);
 			hit(HERO_BTN_X, HERO_BTN_Y, 136, 36, H_HERO, 0, 0);
 			perf_add(0, &t);
 		} else {
-			gfx_clear(rgb(C_BG));
+			bg_clear();
 			header("Startseite");
 			perf_add(0, &t);
 			draw_hero(home_app());
@@ -1338,7 +1387,7 @@ static void draw_home(void)
 		}
 		t = plat_us();
 	} else {
-		gfx_clear(rgb(C_BG));
+		bg_clear();
 		header("Startseite");
 	}
 	if (!nrows) {
@@ -1374,7 +1423,7 @@ static void draw_home(void)
 
 static void draw_lib(void)
 {
-	gfx_clear(rgb(C_BG));
+	bg_clear();
 	header("Bibliothek");
 	gfx_rect(0, 87, SCR_W, 1, rgb(C_LINE), 255);
 	int x = 20, y = 54;
@@ -1627,12 +1676,12 @@ static void draw_set(void)
 		} else if (i == 4) {
 			char st[64];
 			snprintf(st, sizeof st, "%s · ←/→ wechseln", TH.name);
-			text_fit(FONT_REG, FS(11), 30, y + 37, SET_W - 230, st, rgb(C_MUTE), 255);
+			text_fit(FONT_REG, FS(11), 30, y + 37, SET_W - 60 - NTHEMES * 30 - 20, st, rgb(C_MUTE), 255);
 			/* one swatch per scheme: its accent on its background, the current one ringed */
 			for (int k = 0; k < NTHEMES; k++) {
 				int cx = SET_W - 52 - (NTHEMES - 1 - k) * 30, cy = y + 32;
 				if (k == theme_idx) gfx_circle(cx, cy, 13, rgb(C_TXT), 255);
-				gfx_circle(cx, cy, 11, rgb(THEMES[k].bg == 0 ? 0x2c2c33 : THEMES[k].line2), 255);
+				gfx_circle(cx, cy, 11, rgb(THEMES[k].glow1 ? THEMES[k].glow1 : THEMES[k].bg == 0 ? 0x2c2c33 : THEMES[k].line2), 255);
 				gfx_circle(cx, cy, 9, rgb(THEMES[k].bg), 255);
 				gfx_circle(cx, cy, 6, rgb(THEMES[k].acc), 255);
 			}
