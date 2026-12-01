@@ -5,7 +5,7 @@
   </picture>
 </p>
 
-# VitaDeck v0.12
+# VitaDeck v0.13
 
 A console-style home screen launcher for the PS Vita (HENkaku/Ensō or h-encore), inspired by SteamOS – without any third-party branding.
 Plain C with a software renderer. The user interface is in German.
@@ -85,6 +85,9 @@ Swipe: sideways scrolls a home row, up/down jumps between rows; in the library u
   appends the minutes to `ux0:data/VitaDeck/playtime.txt`; the hero shows "Gespielt: 12 Std." and the library can sort by it.
   VitaDeck keeps an installed plugin up to date and shows in the settings when a reboot is needed to load the new version.
   > **Note:** installing the plugin edits your taiHEN `config.txt`. VitaDeck asks first, keeps a backup next to it and verifies the result, but as with any plugin: if something goes wrong, boot while holding L and restore `config.txt` from `config.txt.vitadeck.bak` in VitaShell. The plugin is optional – VitaDeck works without it.
+
+## What's new in v0.13
+- **New colour scheme "Neon":** near-black with a blue glow rising from the bottom left and a magenta one from the top right; header and footer let the gradient show through
 
 ## What's new in v0.12
 - The blurred home screen background from v0.9 is gone again – browsing quickly through the rows no longer waits for it
